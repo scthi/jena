@@ -21,12 +21,25 @@
 
 package org.apache.jena.sparql.core;
 
+import org.apache.jena.atlas.iterator.Iter;
+import org.apache.jena.graph.Graph;
+import org.apache.jena.graph.Node;
+import org.apache.jena.graph.NodeFactory;
 import org.apache.jena.graph.Triple;
 import org.apache.jena.query.*;
 import org.apache.jena.rdf.model.Model;
+import org.apache.jena.sparql.graph.GraphOps;
 import org.apache.jena.sparql.sse.SSE;
+import org.apache.jena.system.Txn;
 
 import static org.apache.jena.sparql.core.AbstractTestQueryExec.testCount;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -208,5 +221,68 @@ public abstract class AbstractTestDynamicDataset
         testCount("SELECT * " + "FROM <graph:1> FROM <graph:2> " + "FROM NAMED <urn:x-arq:DefaultGraph> "+
                   "{ GRAPH <urn:x-arq:DefaultGraph> { ?s <uri:p> ?o . FILTER ( ?o IN ( 1, 2) ) } }",
                   2, dataset);
+    }
+
+    // -- One graph as the default graph.
+
+    // Query execution can only use the storage directly if it finds a graph of the storage.
+    @Test
+    public void dynamic_dft_single_storage_graph() {
+        assumeTrue(dataset.asDatasetGraph().getGraph(graph1) instanceof GraphView);
+        DatasetGraph view = dynamicDataset(graph1);
+        Graph graph = GraphOps.unwrapOne(view.getDefaultGraph());
+        assertInstanceOf(GraphView.class, graph);
+        assertEquals(graph1, ((GraphView)graph).getGraphName());
+    }
+
+    @Test
+    public void dynamic_dft_single_updated() {
+        DatasetGraph dsg = dataset.asDatasetGraph();
+        DatasetGraph view = dynamicDataset(graph1);
+        assertEquals(2, Iter.count(view.getDefaultGraph().find()));
+        dsg.add(graph1, graph1, graph1, graph1);
+        assertEquals(3, Iter.count(view.getDefaultGraph().find()));
+        dsg.removeGraph(graph1);
+        assertEquals(0, Iter.count(view.getDefaultGraph().find()));
+        dsg.add(graph1, graph1, graph1, graph1);
+        assertEquals(1, Iter.count(view.getDefaultGraph().find()));
+    }
+
+    @Test
+    public void dynamic_dft_single_added_later() {
+        DatasetGraph dsg = dataset.asDatasetGraph();
+        DatasetGraph view = dynamicDataset(graphUnknown);
+        assertEquals(0, Iter.count(view.getDefaultGraph().find()));
+        assertFalse(dsg.containsGraph(graphUnknown));
+        dsg.add(graphUnknown, graph1, graph1, graph1);
+        assertEquals(1, Iter.count(view.getDefaultGraph().find()));
+    }
+
+    @Test
+    public void dynamic_dft_single_prefixes() {
+        DatasetGraph dsg = dataset.asDatasetGraph();
+        DatasetGraph view = dynamicDataset(graph1);
+        assertThrows(UnsupportedOperationException.class, ()->view.prefixes().add("ex", "http://example/"));
+        assertFalse(dsg.prefixes().containsPrefix("ex"));
+    }
+
+    @Test
+    public void dynamic_dft_single_transaction() {
+        DatasetGraph dsg = dataset.asDatasetGraph();
+        boolean outerTxn = dsg.isInTransaction();
+        // Default graph and named graph from the same storage.
+        DatasetGraph view = dynamicDataset(graph1, graph1);
+        for ( int i = 0 ; i < 2 ; i++ ) {
+            long x = Txn.calculateRead(view, ()->Iter.count(view.find()));
+            assertEquals(4, x);
+            assertEquals(outerTxn, dsg.isInTransaction());
+        }
+    }
+
+    private static final Node graph1 = NodeFactory.createURI("graph:1");
+    private static final Node graphUnknown = NodeFactory.createURI("graph:unknown");
+
+    private DatasetGraph dynamicDataset(Node defaultGraph, Node...namedGraphs) {
+        return DynamicDatasets.dynamicDataset(List.of(defaultGraph), List.of(namedGraphs), dataset.asDatasetGraph(), false);
     }
 }

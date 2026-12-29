@@ -42,6 +42,7 @@ import org.apache.jena.graph.impl.WrappedGraph;
 import org.apache.jena.sparql.core.DatasetGraph;
 import org.apache.jena.sparql.core.DatasetGraphFactory;
 import org.apache.jena.sparql.core.DatasetGraphWrapper;
+import org.apache.jena.sparql.core.GraphView;
 import org.apache.jena.sparql.sse.Item;
 import org.apache.jena.sparql.sse.SSE;
 import org.apache.jena.sparql.sse.builders.BuilderGraph;
@@ -190,6 +191,54 @@ public class TestGraphUnionRead
         assertEquals(1, Iter.count(g.find()));
         dsg1.add(gn9, gn9, gn9, gn9);
         assertEquals(2, Iter.count(g.find()));
+    }
+
+    @Test
+    public void gr_union_graph_deleted_later() {
+        DatasetGraph dsg1 = DatasetGraphFactory.createTxnMem();
+        dsg1.add(gn1, gn1, gn1, gn1);
+        dsg1.add(gn2, gn2, gn2, gn2);
+        Graph g = new GraphUnionRead(dsg1, list(gn1, gn2));
+        assertEquals(2, Iter.count(g.find()));
+        dsg1.removeGraph(gn2);
+        assertEquals(1, Iter.count(g.find()));
+        dsg1.add(gn2, gn2, gn2, gn2);
+        assertEquals(2, Iter.count(g.find()));
+    }
+
+    // A graph of one dataset used in another dataset.
+    @Test
+    public void gr_union_graph_replaced_later() {
+        DatasetGraph storage = DatasetGraphFactory.createTxnMem();
+        storage.add(gn1, gn1, gn1, gn1);
+        DatasetGraph dsg1 = DatasetGraphFactory.createGeneral();
+        dsg1.addGraph(gn1, storage.getGraph(gn1));
+        Graph g = new GraphUnionRead(dsg1, list(gn1, gn2));
+        assertEquals(1, Iter.count(g.find()));
+        dsg1.addGraph(gn1, storage.getGraph(gn9));
+        assertEquals(0, Iter.count(g.find()));
+    }
+
+    @Test
+    public void gr_union_one_existence_check() {
+        List<Node> checks = new ArrayList<>();
+        DatasetGraph dsg1 = new DatasetGraphWrapper(DatasetGraphFactory.createTxnMem()) {
+            @Override
+            public boolean containsGraph(Node graphNode) {
+                checks.add(graphNode);
+                return super.containsGraph(graphNode);
+            }
+            @Override
+            public Graph getGraph(Node graphNode) {
+                return GraphView.createNamedGraph(this, graphNode);
+            }
+        };
+        dsg1.add(gn1, gn1, gn1, gn1);
+        Graph g = new GraphUnionRead(dsg1, list(gn1, gn9));
+        assertEquals(1, Iter.count(g.find()));
+        assertEquals(1, Iter.count(g.find()));
+        // The graph that does not exist is checked again.
+        assertEquals(list(gn1, gn9, gn9), checks);
     }
 
     /** Records which named graphs are read and how many of the iterators are open. */
