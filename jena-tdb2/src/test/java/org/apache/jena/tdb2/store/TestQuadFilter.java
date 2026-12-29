@@ -24,15 +24,21 @@ package org.apache.jena.tdb2.store;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
+import java.util.List;
 import java.util.function.Predicate;
 
 import org.junit.jupiter.api.Test;
 
+import org.apache.jena.atlas.iterator.Iter;
 import org.apache.jena.atlas.lib.tuple.Tuple;
+import org.apache.jena.graph.Node;
 import org.apache.jena.graph.NodeFactory;
 import org.apache.jena.query.*;
 import org.apache.jena.sparql.core.DatasetGraph;
+import org.apache.jena.sparql.core.DynamicDatasets;
 import org.apache.jena.sparql.core.Quad;
+import org.apache.jena.sparql.exec.QueryExec;
+import org.apache.jena.sparql.exec.RowSet;
 import org.apache.jena.sparql.sse.SSE;
 import org.apache.jena.system.Txn;
 import org.apache.jena.tdb2.TDB2;
@@ -97,6 +103,31 @@ public class TestQuadFilter
 
     // Reified triple.
     @Test public void quad_filter_8()   { test(ds2, "SELECT * { << ?s ?p <http://example/o2> >> }", 0, 1); }
+
+    // Dynamic datasets.
+    @Test public void quad_filter_dynamic_1()   { test(ds1, dynamicQuery("{ GRAPH ?g { ?s ?p ?o } }"), 1, 2); }
+    // With filter placement.
+    @Test public void quad_filter_dynamic_2()   { test(ds1, dynamicQuery("{ GRAPH ?g { ?s ?p ?o . ?s ?p ?x FILTER(?x != 'abc') } }"), 1, 2); }
+    @Test public void quad_filter_dynamic_3()   { test(ds1, "SELECT * FROM <urn:x-arq:UnionGraph> { ?s ?p ?o }", 1, 2); }
+
+    private static String dynamicQuery(String pattern) {
+        return "SELECT * FROM NAMED <http://example/g1> FROM NAMED <http://example/g2> "+pattern;
+    }
+
+    // The application passes in a dynamic dataset, as Fuseki does for the SPARQL protocol.
+    @Test public void quad_filter_dynamic_4() {
+        DatasetGraph dsg = ds1.asDatasetGraph();
+        Predicate<Tuple<NodeId>> filter = createFilter(ds1);
+        List<Node> graphs = List.of(NodeFactory.createURI("http://example/g1"), NodeFactory.createURI("http://example/g2"));
+        Txn.executeRead(dsg, ()->{
+            DatasetGraph dynamic = DynamicDatasets.dynamicDataset(List.of(), graphs, dsg, false);
+            String qs = "SELECT * { GRAPH ?g { ?s ?p ?o } }";
+            RowSet rowSet1 = QueryExec.dataset(dynamic).query(qs).set(SystemTDB.symTupleFilter, filter).select();
+            assertEquals(1, Iter.count(rowSet1));
+            RowSet rowSet2 = QueryExec.dataset(dynamic).query(qs).select();
+            assertEquals(2, Iter.count(rowSet2));
+        });
+    }
 
 
     private static void test(Dataset dataset, String qs, int withFilter, int withoutFilter) {

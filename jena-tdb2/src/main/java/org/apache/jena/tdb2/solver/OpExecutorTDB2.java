@@ -46,9 +46,11 @@ import org.apache.jena.sparql.engine.main.iterator.QueryIterGraph;
 import org.apache.jena.sparql.engine.optimizer.reorder.ReorderProc;
 import org.apache.jena.sparql.engine.optimizer.reorder.ReorderTransformation;
 import org.apache.jena.sparql.expr.ExprList;
+import org.apache.jena.sparql.graph.GraphReadOnly;
 import org.apache.jena.sparql.mgt.Explain;
 import org.apache.jena.tdb2.store.DatasetGraphTDB;
 import org.apache.jena.tdb2.store.GraphTDB;
+import org.apache.jena.tdb2.store.GraphViewSwitchable;
 import org.apache.jena.tdb2.store.NodeId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -69,7 +71,8 @@ public class OpExecutorTDB2 extends OpExecutor
         { return new OpExecutorTDB2(execCxt); }
     };
 
-    private final boolean isForTDB;
+    // The storage graph for the active graph, or null if the active graph is not from TDB2.
+    private final GraphTDB activeGraphTDB;
 
     // A new compile object is created for each op compilation.
     // So the execCxt is changing as we go through the query-compile-execute process
@@ -79,7 +82,22 @@ public class OpExecutorTDB2 extends OpExecutor
         // Any merged union graph magic (for a TDB dataset was handled
         // in QueryEngineTDB).
 
-        isForTDB = (execCxt.getActiveGraph() instanceof GraphTDB);
+        activeGraphTDB = storageGraph(execCxt.getActiveGraph());
+    }
+
+    /**
+     * Return the TDB2 storage graph for a graph, or null if there isn't one.
+     * <p>
+     * The graphs of a dynamic dataset (FROM, FROM NAMED, or the SPARQL protocol
+     * equivalent) are read-only wrappers. Only wrappers known to have no effect on
+     * matching are removed because other wrappers may hide triples.
+     */
+    private static GraphTDB storageGraph(Graph graph) {
+        while ( graph instanceof GraphReadOnly readOnly )
+            graph = readOnly.getWrapped();
+        if ( graph instanceof GraphViewSwitchable switchable )
+            graph = switchable.getBaseGraph();
+        return graph instanceof GraphTDB graphTDB ? graphTDB : null;
     }
 
     @Override
@@ -106,20 +124,20 @@ public class OpExecutorTDB2 extends OpExecutor
 
     @Override
     protected QueryIterator execute(OpFilter opFilter, QueryIterator input) {
-        if ( ! isForTDB )
+        if ( activeGraphTDB == null )
             return super.execute(opFilter, input);
 
         // (filter (bgp ...))
         if ( OpBGP.isBGP(opFilter.getSubOp()) ) {
             // Still may be a TDB graph in a non-TDB dataset (e.g. a named model)
-            GraphTDB graph = (GraphTDB)execCxt.getActiveGraph();
             OpBGP opBGP = (OpBGP)opFilter.getSubOp();
-            return executeBGP(graph, opBGP, input, opFilter.getExprs(), execCxt);
+            return executeBGP(activeGraphTDB, opBGP, input, opFilter.getExprs(), execCxt);
         }
 
         // (filter (quadpattern ...))
-        if ( opFilter.getSubOp() instanceof OpQuadPattern quadPattern) {
-            DatasetGraphTDB ds = (DatasetGraphTDB)execCxt.getDataset();
+        // Not for a TDB graph in a non-TDB dataset, which includes a dynamic dataset.
+        if ( opFilter.getSubOp() instanceof OpQuadPattern quadPattern
+             && execCxt.getDataset() instanceof DatasetGraphTDB ds ) {
             return optimizeExecuteQuads(ds, input,
                                         quadPattern.getGraphNode(), quadPattern.getBasicPattern(),
                                         opFilter.getExprs(), execCxt);
@@ -133,18 +151,17 @@ public class OpExecutorTDB2 extends OpExecutor
 
     @Override
     protected QueryIterator execute(OpBGP opBGP, QueryIterator input) {
-        if ( ! isForTDB )
+        if ( activeGraphTDB == null )
             return super.execute(opBGP, input);
 
-        GraphTDB graph = (GraphTDB)execCxt.getActiveGraph();
-        return executeBGP(graph, opBGP, input, null, execCxt);
+        return executeBGP(activeGraphTDB, opBGP, input, null, execCxt);
     }
 
     @Override
     protected QueryIterator execute(OpQuadPattern quadPattern, QueryIterator input) {
-        if ( ! isForTDB )
+        // Not for a TDB graph in a non-TDB dataset, which includes a dynamic dataset.
+        if ( activeGraphTDB == null || !(execCxt.getDataset() instanceof DatasetGraphTDB ds) )
             return super.execute(quadPattern, input);
-        DatasetGraphTDB ds = (DatasetGraphTDB)execCxt.getDataset();
         BasicPattern bgp = quadPattern.getBasicPattern();
         Node gn = quadPattern.getGraphNode();
         return optimizeExecuteQuads(ds, input, gn, bgp, null, execCxt);
@@ -360,8 +377,9 @@ public class OpExecutorTDB2 extends OpExecutor
         @Override
         public QueryIterator execute(OpBGP opBGP, QueryIterator input) {
             Graph g = execCxt.getActiveGraph();
+            GraphTDB gtdb = storageGraph(g);
 
-            if ( g instanceof GraphTDB gtdb ) {
+            if ( gtdb != null ) {
                 BasicPattern bgp = opBGP.getPattern();
                 Explain.explain("Execute", bgp, execCxt.getContext());
                 // Triple-backed (but may be named as explicit default graph).
@@ -383,13 +401,13 @@ public class OpExecutorTDB2 extends OpExecutor
                 return PatternMatchTDB2.execute(dsgtdb, gn, bgp, input, filter, execCxt);
             }
             // Maybe a TDB named graph inside a non-TDB dataset.
-            Graph g = execCxt.getActiveGraph();
-            if ( g instanceof GraphTDB gtdb ) {
+            GraphTDB gtdb = storageGraph(execCxt.getActiveGraph());
+            if ( gtdb != null ) {
                 // Triples graph from TDB, which is the default graph of the dataset,
                 // used a named graph in a composite dataset.
                 BasicPattern bgp = opQuadPattern.getBasicPattern();
                 Explain.explain("Execute", bgp, execCxt.getContext());
-                // Don't pass in g -- gn may be different.
+                // Don't pass in the graph -- gn may be different.
                 return PatternMatchTDB2.execute(gtdb.getDSG(), gn, bgp, input, filter, execCxt);
             }
             Log.warn(this, "Non-DatasetGraphTDB passed to OpExecutorPlainTDB");
