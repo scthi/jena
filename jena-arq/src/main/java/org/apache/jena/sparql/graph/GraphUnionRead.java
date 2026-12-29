@@ -26,6 +26,7 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 import org.apache.jena.atlas.iterator.Iter;
@@ -59,6 +60,10 @@ public class GraphUnionRead extends GraphBase {
     private final Collection<Node> graphs;
     // Special case.
     private final Node graphName;
+    // Graphs that do not need the existence check again. A GraphView of the dataset looks
+    // in the dataset each time it is used so later changes, including delete, are seen.
+    // Graphs that do not exist are not recorded because they may be added later.
+    private final Map<Node, Graph> graphViews = new ConcurrentHashMap<>();
 
     /** Read-only graph view of all named graphs in the dataset.
      * If graphs are added after this view if created, then this is reflected in
@@ -107,11 +112,9 @@ public class GraphUnionRead extends GraphBase {
         if ( graphs.isEmpty() )
             return NullIterator.instance();
         if ( graphName != null ) {
-            if ( ! dataset.containsGraph(graphName) )
-                // Avoid auto-creation.
-                return NullIterator.instance();
+            Graph g = getGraphOrNull(graphName);
             // Avoid needing distinct.
-            return dataset.getGraph(graphName).find(m);
+            return g == null ? NullIterator.instance() : g.find(m);
         }
         // Only certain graphs.
         // Lazy: a caller that stops early (EXISTS, ASK, LIMIT) does not access the remaining graphs.
@@ -144,11 +147,17 @@ public class GraphUnionRead extends GraphBase {
 
     /** Get a graph from the dataset, or null if it does not exist. */
     private Graph getGraphOrNull(Node gn) {
+        Graph view = graphViews.get(gn);
+        if ( view != null )
+            return view;
         // Need to check to avoid auto-creation.
         if ( ! dataset.containsGraph(gn) )
             return null;
         // For the explicit name of the default graph.
-        return Quad.isDefaultGraph(gn) ? dataset.getDefaultGraph() : dataset.getGraph(gn);
+        Graph g = Quad.isDefaultGraph(gn) ? dataset.getDefaultGraph() : dataset.getGraph(gn);
+        if ( g instanceof GraphView gv && gv.getDataset() == dataset )
+            graphViews.put(gn, g);
+        return g;
     }
 
     @Override public TransactionHandler getTransactionHandler() {

@@ -27,11 +27,14 @@ import java.util.Collection;
 import java.util.Objects;
 import java.util.Set;
 
+import org.apache.jena.atlas.lib.CollectionUtils;
 import org.apache.jena.graph.Graph;
 import org.apache.jena.graph.Node;
 import org.apache.jena.graph.compose.Union;
 import org.apache.jena.query.Dataset;
 import org.apache.jena.query.DatasetFactory;
+import org.apache.jena.riot.system.PrefixMap;
+import org.apache.jena.riot.system.PrefixMapFactory;
 import org.apache.jena.sparql.ARQConstants;
 import org.apache.jena.sparql.graph.GraphOps;
 import org.apache.jena.sparql.graph.GraphUnionRead;
@@ -81,7 +84,7 @@ public class DynamicDatasets
                 // Any other FROM graphs don't matter - they are in the union graph.
                 dft = dsg.getUnionGraph();
         } else
-            dft = new GraphUnionRead(dsg, defaultGraphs);
+            dft = mergedDefaultGraph(dsg, defaultGraphs);
 
         DatasetGraph dsg2 = new DatasetGraphMapLink(dft);
 
@@ -111,12 +114,34 @@ public class DynamicDatasets
         return dsg2;
     }
 
+    /** The default graph formed from specific graphs of the dataset, not including the union graph. */
+    private static Graph mergedDefaultGraph(DatasetGraph dsg, Collection<Node> defaultGraphs) {
+        if ( defaultGraphs.size() == 1 ) {
+            Node gn = CollectionUtils.oneElt(defaultGraphs);
+            // Check first to avoid auto-creation.
+            if ( GraphOps.containsGraph(dsg, gn) ) {
+                Graph graph = GraphOps.getGraph(dsg, gn);
+                // Like GraphUnionRead, a GraphView of the dataset looks in the dataset each time it is used.
+                // Query execution can recognize it as a storage graph.
+                if ( graph instanceof GraphView view && view.getDataset() == dsg )
+                    return graph;
+            }
+        }
+        return new GraphUnionRead(dsg, defaultGraphs);
+    }
+
     public static class DynamicDatasetGraph extends DatasetGraphReadOnly implements DatasetGraphWrapperView {
         private final DatasetGraph original;
 
         public DynamicDatasetGraph(DatasetGraph viewDSG, DatasetGraph originalDSG) {
             super(viewDSG, originalDSG.getContext().copy());
             this.original = Objects.requireNonNull(originalDSG);
+        }
+
+        /** The prefixes can be those of the original dataset so do not allow changes. */
+        @Override
+        public PrefixMap prefixes() {
+            return PrefixMapFactory.unmodifiablePrefixMap(super.prefixes());
         }
 
         /** Returns the original dataset graph this DynamicDatasetGraph is based on. Never null. */
