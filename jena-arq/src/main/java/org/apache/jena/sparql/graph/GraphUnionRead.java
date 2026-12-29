@@ -25,10 +25,10 @@ import java.util.Collection;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 import org.apache.jena.atlas.iterator.Iter;
-import org.apache.jena.atlas.iterator.IteratorConcat;
 import org.apache.jena.atlas.lib.CollectionUtils;
 import org.apache.jena.graph.Graph;
 import org.apache.jena.graph.Node;
@@ -114,8 +114,11 @@ public class GraphUnionRead extends GraphBase {
             return dataset.getGraph(graphName).find(m);
         }
         // Only certain graphs.
-        IteratorConcat<Triple> iter = new IteratorConcat<>();
-        forEachGraph((g) -> iter.add(g.find(m)));
+        // Lazy: a caller that stops early (EXISTS, ASK, LIMIT) does not access the remaining graphs.
+        Iterator<Triple> iter = Iter.flatMap(graphs.iterator(), gn -> {
+            Graph g = getGraphOrNull(gn);
+            return g == null ? null : g.find(m);
+        });
         return WrappedIterator.createNoRemove(Iter.distinct(iter));
     }
 
@@ -134,11 +137,18 @@ public class GraphUnionRead extends GraphBase {
         }
 
         graphs.stream()
-          // Need to check to avoid auto-creation.
-          .filter(gn -> dataset.containsGraph(gn))
-          // For the explicit name of the default graph.
-          .map(gn -> Quad.isDefaultGraph(gn) ? dataset.getDefaultGraph() : dataset.getGraph(gn))
+          .map(gn -> getGraphOrNull(gn))
+          .filter(Objects::nonNull)
           .forEach(action);
+    }
+
+    /** Get a graph from the dataset, or null if it does not exist. */
+    private Graph getGraphOrNull(Node gn) {
+        // Need to check to avoid auto-creation.
+        if ( ! dataset.containsGraph(gn) )
+            return null;
+        // For the explicit name of the default graph.
+        return Quad.isDefaultGraph(gn) ? dataset.getDefaultGraph() : dataset.getGraph(gn);
     }
 
     @Override public TransactionHandler getTransactionHandler() {
