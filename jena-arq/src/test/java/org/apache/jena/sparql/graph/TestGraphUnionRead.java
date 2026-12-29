@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -36,11 +37,16 @@ import org.apache.jena.atlas.lib.StrUtils;
 import org.apache.jena.graph.Graph;
 import org.apache.jena.graph.Node;
 import org.apache.jena.graph.NodeFactory;
+import org.apache.jena.graph.Triple;
+import org.apache.jena.graph.impl.WrappedGraph;
 import org.apache.jena.sparql.core.DatasetGraph;
 import org.apache.jena.sparql.core.DatasetGraphFactory;
+import org.apache.jena.sparql.core.DatasetGraphWrapper;
 import org.apache.jena.sparql.sse.Item;
 import org.apache.jena.sparql.sse.SSE;
 import org.apache.jena.sparql.sse.builders.BuilderGraph;
+import org.apache.jena.util.iterator.ExtendedIterator;
+import org.apache.jena.util.iterator.WrappedIterator;
 
 public class TestGraphUnionRead
 {
@@ -131,6 +137,79 @@ public class TestGraphUnionRead
         Node o = NodeFactory.createLiteralString("g2");
         long x2 = Iter.count(g.find(null, null, o));
         assertEquals(1, x2);
+    }
+
+    @Test
+    public void gr_union_lazy_1() {
+        DatasetGraphRecorder recorder = new DatasetGraphRecorder(dsg);
+        Graph g = new GraphUnionRead(recorder, list(gn1, gn2, gn3));
+        ExtendedIterator<Triple> iter = g.find();
+        iter.next();
+        // Only as much as needed.
+        assertEquals(list(gn1), recorder.graphsRead);
+        assertEquals(1, recorder.openIterators);
+        iter.close();
+        assertEquals(list(gn1), recorder.graphsRead);
+        assertEquals(0, recorder.openIterators);
+    }
+
+    @Test
+    public void gr_union_lazy_2() {
+        DatasetGraphRecorder recorder = new DatasetGraphRecorder(dsg);
+        Graph g = new GraphUnionRead(recorder, list(gn1, gn9, gn2, gn3));
+        ExtendedIterator<Triple> iter = g.find();
+        // Read to the end, no close.
+        assertEquals(4, Iter.count(iter));
+        assertEquals(list(gn1, gn2, gn3), recorder.graphsRead);
+        assertEquals(0, recorder.openIterators);
+    }
+
+    @Test
+    public void gr_union_lazy_contains() {
+        DatasetGraphRecorder recorder = new DatasetGraphRecorder(dsg);
+        Graph g = new GraphUnionRead(recorder, list(gn1, gn2, gn3));
+        assertTrue(g.contains(null, null, NodeFactory.createLiteralString("g2")));
+        assertEquals(list(gn1, gn2), recorder.graphsRead);
+        assertEquals(0, recorder.openIterators);
+    }
+
+    @Test
+    public void gr_union_no_auto_create() {
+        DatasetGraph dsg1 = DatasetGraphFactory.createGeneral();
+        dsg1.add(gn1, gn1, gn1, gn1);
+        Graph g = new GraphUnionRead(dsg1, list(gn1, gn9));
+        assertEquals(1, Iter.count(g.find()));
+        assertFalse(dsg1.containsGraph(gn9));
+    }
+
+    @Test
+    public void gr_union_graph_added_later() {
+        DatasetGraph dsg1 = DatasetGraphFactory.create();
+        dsg1.add(gn1, gn1, gn1, gn1);
+        Graph g = new GraphUnionRead(dsg1, list(gn1, gn9));
+        assertEquals(1, Iter.count(g.find()));
+        dsg1.add(gn9, gn9, gn9, gn9);
+        assertEquals(2, Iter.count(g.find()));
+    }
+
+    /** Records which named graphs are read and how many of the iterators are open. */
+    private static class DatasetGraphRecorder extends DatasetGraphWrapper {
+        final List<Node> graphsRead = new ArrayList<>();
+        int openIterators = 0;
+
+        DatasetGraphRecorder(DatasetGraph dsg) { super(dsg); }
+
+        @Override
+        public Graph getGraph(Node graphNode) {
+            return new WrappedGraph(super.getGraph(graphNode)) {
+                @Override
+                public ExtendedIterator<Triple> find(Triple m) {
+                    graphsRead.add(graphNode);
+                    openIterators++;
+                    return WrappedIterator.create(Iter.onClose(super.find(m), ()->openIterators--));
+                }
+            };
+        }
     }
 
     @Test
